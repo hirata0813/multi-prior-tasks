@@ -20,12 +20,12 @@ static void sigint_handler(int signo)
 }
 
 
+// 0.0~3.0sまでのランダムな時間CPU処理
 static void busy_wait_random(double max_sec, unsigned long long cpu_hz)
 {
     volatile unsigned long long sum = 0;
 
     // 0.0 ~ max_sec のランダム秒を生成
-    srand(time(NULL));
     double r = (double)rand() / RAND_MAX;
     double wait_sec = r * max_sec;
 
@@ -43,9 +43,27 @@ int main(int argc, char *argv[]) {
     int tids_fd = bpf_obj_get("/sys/fs/bpf/priority_tids");
     int flag0 = 0;
     int flag1 = 1;
+    int repeat = 10;
+    int i = 0;
+    unsigned long long *normal2prior;
+    unsigned long long *prior2normal;
     unsigned long long start;
-    unsigned long long end;
     const unsigned long long CPU_FREQ_HZ = 3500000000UL;
+
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+
+    unsigned int seed = ts.tv_nsec ^ getpid() ^ syscall(SYS_gettid);
+    srand(seed);
+
+    FILE *fp = fopen(argv[1], "w");
+    if (!fp) {
+        perror("fopen");
+        return 1;
+    }
+
+    normal2prior = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
+    prior2normal = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
 
     ///* SIGINT ハンドラ登録 */
     struct sigaction sa;
@@ -55,29 +73,38 @@ int main(int argc, char *argv[]) {
     sigaction(SIGINT, &sa, NULL);
 
     printf("task: PID=%d\n", pid);
+    memset(normal2prior, 0, sizeof(unsigned long long) * repeat);
+    memset(prior2normal, 0, sizeof(unsigned long long) * repeat);
 
-    start = __rdtsc();
-    while (!stop) {
+    start = __rdtsc(); // 通常区間->優先区間
+    while (i < repeat) {
     	if (tids_fd >= 3){
     	     bpf_map_update_elem(tids_fd, &tid, &flag0, BPF_ANY);
     	}
 
-	// 0.0~3.0sまでのランダムな時間CPU処理
 	busy_wait_random(3.0, CPU_FREQ_HZ);
 
-    	end = __rdtsc();
-    	printf("task(通常処理): pid = %d, elapsed = %.9f\n", pid, (end - start) / (double)CPU_FREQ_HZ);
+    	normal2prior[i] = __rdtsc(); // 通常区間->優先区間
 
     	if (tids_fd >= 3){
     	     bpf_map_update_elem(tids_fd, &tid, &flag1, BPF_ANY);
     	}
 
-	// 0.0~3.0sまでのランダムな時間CPU処理
 	busy_wait_random(3.0, CPU_FREQ_HZ);
 
-    	end = __rdtsc();
-    	printf("task(優先処理): pid = %d, elapsed = %.9f\n", pid, (end - start) / (double)CPU_FREQ_HZ);
+    	prior2normal[i] = __rdtsc(); // 優先区間->通常区間
+	i++;
     }
+
+    fprintf(fp, "start,normal2prior,prior2normal\n");
+    int j;
+    for (j = 0; j < repeat; j++){
+        fprintf(fp, "%llu,%llu,%llu\n", start, normal2prior[j], prior2normal[j]);
+    } 
+
+    fclose(fp);
+    free(normal2prior);
+    free(prior2normal);
 
     return 0;
 }
