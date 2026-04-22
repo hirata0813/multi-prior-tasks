@@ -12,6 +12,11 @@
 #include <time.h>
 
 static volatile sig_atomic_t stop = 0;			   
+unsigned long long *actual_normal_processing_start;
+unsigned long long *actual_normal_processing_end;
+unsigned long long *actual_prior_processing_start;
+unsigned long long *actual_prior_processing_end;
+
 
 static void sigint_handler(int signo)
 {
@@ -21,7 +26,7 @@ static void sigint_handler(int signo)
 
 
 // 0.0~3.0sまでのランダムな時間CPU処理
-static unsigned long long busy_wait_random(double max_sec, unsigned long long cpu_hz)
+static unsigned long long busy_wait_random(double max_sec, unsigned long long cpu_hz, int flag, int i)
 {
     volatile unsigned long long sum = 0;
 
@@ -35,8 +40,23 @@ static unsigned long long busy_wait_random(double max_sec, unsigned long long cp
     while ((__rdtsc() - start) < wait_cycles) {
 	sum++;
     }
+    unsigned long long end = __rdtsc();
+
+    if (flag == 0) {
+        actual_normal_processing_start[i] = start;
+        actual_normal_processing_end[i] = end;
+    } else {
+        actual_prior_processing_start[i] = start;
+        actual_prior_processing_end[i] = end;
+    }
+
     return wait_cycles;
 }
+
+// normal2prior, prior2normal: 通常区間<->優先区間の切り替わりタイミング
+// expected_normal_processing_hz, expected_prior_processing_hz: 予定されていた通常/優先区間の処理時間
+// actual_normal_processing_start, actual_prior_processing_start: 実際の通常/優先区間の処理開始タイミング(CPU バウンド処理直前)
+// actual_normal_processing_end, actual_prior_processing_end: 実際の通常/優先区間の処理終了タイミング(CPU バウンド処理直後)
 
 int main(int argc, char *argv[]) {
     int pid = getpid();
@@ -74,6 +94,10 @@ int main(int argc, char *argv[]) {
     prior2normal = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
     expected_normal_processing_hz = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
     expected_prior_processing_hz = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
+    actual_normal_processing_start = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
+    actual_normal_processing_end = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
+    actual_prior_processing_start = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
+    actual_prior_processing_end = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
 
     ///* SIGINT ハンドラ登録 */
     struct sigaction sa;
@@ -87,6 +111,10 @@ int main(int argc, char *argv[]) {
     memset(prior2normal, 0, sizeof(unsigned long long) * repeat);
     memset(expected_normal_processing_hz, 0, sizeof(unsigned long long) * repeat);
     memset(expected_prior_processing_hz, 0, sizeof(unsigned long long) * repeat);
+    memset(actual_normal_processing_start, 0, sizeof(unsigned long long) * repeat);
+    memset(actual_normal_processing_end, 0, sizeof(unsigned long long) * repeat);
+    memset(actual_prior_processing_start, 0, sizeof(unsigned long long) * repeat);
+    memset(actual_prior_processing_end, 0, sizeof(unsigned long long) * repeat);
 
     start = __rdtsc(); // 通常区間->優先区間
     while (i < repeat) {
@@ -94,7 +122,7 @@ int main(int argc, char *argv[]) {
     	     bpf_map_update_elem(tids_fd, &tid, &flag0, BPF_ANY);
     	}
 
-	expected_normal_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ);
+	expected_normal_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ, 0, i);
 
     	normal2prior[i] = __rdtsc(); // 通常区間->優先区間
 
@@ -102,21 +130,28 @@ int main(int argc, char *argv[]) {
     	     bpf_map_update_elem(tids_fd, &tid, &flag1, BPF_ANY);
     	}
 
-	expected_prior_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ);
+	expected_prior_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ, 1, i);
 
     	prior2normal[i] = __rdtsc(); // 優先区間->通常区間
 	i++;
     }
 
-    fprintf(fp, "start,normal2prior,prior2normal,expected_normal_processing_hz,expected_prior_processing_hz\n");
+    fprintf(fp, "start,normal2prior,prior2normal,expected_normal_processing_hz,expected_prior_processing_hz,actual_normal_processing_start,actual_normal_processing_end,actual_prior_processing_start,actual_prior_processing_end\n");
     int j;
     for (j = 0; j < repeat; j++){
-        fprintf(fp, "%llu,%llu,%llu,%llu,%llu\n", start, normal2prior[j], prior2normal[j], expected_normal_processing_hz[j], expected_prior_processing_hz[j]);
+        fprintf(fp, "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n", start, normal2prior[j], prior2normal[j], expected_normal_processing_hz[j], expected_prior_processing_hz[j], actual_normal_processing_start[j], actual_normal_processing_end[j], actual_prior_processing_start[j], actual_prior_processing_end[j]);
     } 
 
     fclose(fp);
     free(normal2prior);
     free(prior2normal);
+    free(expected_normal_processing_hz);
+    free(expected_prior_processing_hz);
+    free(actual_normal_processing_start);
+    free(actual_normal_processing_end);
+    free(actual_prior_processing_start);
+    free(actual_prior_processing_end);
 
     return 0;
 }
+
