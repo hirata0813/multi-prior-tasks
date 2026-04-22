@@ -21,7 +21,7 @@ static void sigint_handler(int signo)
 
 
 // 0.0~3.0sまでのランダムな時間CPU処理
-static void busy_wait_random(double max_sec, unsigned long long cpu_hz)
+static unsigned long long busy_wait_random(double max_sec, unsigned long long cpu_hz)
 {
     volatile unsigned long long sum = 0;
 
@@ -35,6 +35,7 @@ static void busy_wait_random(double max_sec, unsigned long long cpu_hz)
     while ((__rdtsc() - start) < wait_cycles) {
 	sum++;
     }
+    return wait_cycles;
 }
 
 int main(int argc, char *argv[]) {
@@ -43,10 +44,17 @@ int main(int argc, char *argv[]) {
     int tids_fd = bpf_obj_get("/sys/fs/bpf/priority_tids");
     int flag0 = 0;
     int flag1 = 1;
-    int repeat = 10;
+    int repeat;
+    repeat = atoi(argv[2]);
+    if (repeat <= 0) {
+        fprintf(stderr, "repeat must be positive\n");
+        return 1;
+    }
     int i = 0;
     unsigned long long *normal2prior;
     unsigned long long *prior2normal;
+    unsigned long long *expected_normal_processing_hz;
+    unsigned long long *expected_prior_processing_hz;
     unsigned long long start;
     const unsigned long long CPU_FREQ_HZ = 3500000000UL;
 
@@ -64,6 +72,8 @@ int main(int argc, char *argv[]) {
 
     normal2prior = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
     prior2normal = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
+    expected_normal_processing_hz = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
+    expected_prior_processing_hz = (unsigned long long*)malloc(sizeof(unsigned long long) * repeat);
 
     ///* SIGINT ハンドラ登録 */
     struct sigaction sa;
@@ -75,6 +85,8 @@ int main(int argc, char *argv[]) {
     printf("task: PID=%d\n", pid);
     memset(normal2prior, 0, sizeof(unsigned long long) * repeat);
     memset(prior2normal, 0, sizeof(unsigned long long) * repeat);
+    memset(expected_normal_processing_hz, 0, sizeof(unsigned long long) * repeat);
+    memset(expected_prior_processing_hz, 0, sizeof(unsigned long long) * repeat);
 
     start = __rdtsc(); // 通常区間->優先区間
     while (i < repeat) {
@@ -82,7 +94,7 @@ int main(int argc, char *argv[]) {
     	     bpf_map_update_elem(tids_fd, &tid, &flag0, BPF_ANY);
     	}
 
-	busy_wait_random(3.0, CPU_FREQ_HZ);
+	expected_normal_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ);
 
     	normal2prior[i] = __rdtsc(); // 通常区間->優先区間
 
@@ -90,16 +102,16 @@ int main(int argc, char *argv[]) {
     	     bpf_map_update_elem(tids_fd, &tid, &flag1, BPF_ANY);
     	}
 
-	busy_wait_random(3.0, CPU_FREQ_HZ);
+	expected_prior_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ);
 
     	prior2normal[i] = __rdtsc(); // 優先区間->通常区間
 	i++;
     }
 
-    fprintf(fp, "start,normal2prior,prior2normal\n");
+    fprintf(fp, "start,normal2prior,prior2normal,expected_normal_processing_hz,expected_prior_processing_hz\n");
     int j;
     for (j = 0; j < repeat; j++){
-        fprintf(fp, "%llu,%llu,%llu\n", start, normal2prior[j], prior2normal[j]);
+        fprintf(fp, "%llu,%llu,%llu,%llu,%llu\n", start, normal2prior[j], prior2normal[j], expected_normal_processing_hz[j], expected_prior_processing_hz[j]);
     } 
 
     fclose(fp);
