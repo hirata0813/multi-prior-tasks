@@ -26,21 +26,96 @@ static void sigint_handler(int signo)
 
 
 // 0.0~3.0sまでのランダムな時間CPU処理
-static unsigned long long busy_wait_random(double max_sec, unsigned long long cpu_hz, int flag, int i)
+static unsigned long long busy_wait_random(double max_sec, unsigned long long cpu_hz, int flag, int i, int tid)
 {
     volatile unsigned long long sum = 0;
+    struct timespec cpu_start, cpu_now;
 
     // 0.0 ~ max_sec のランダム秒を生成
     double r = (double)rand() / RAND_MAX;
     double wait_sec = r * max_sec;
+    wait_sec = 3.0;
+    unsigned long long start;
+    unsigned long long end;
+    double elapsed;
+    volatile long cnt;
+    int loop = 0;
 
     unsigned long long wait_cycles = (unsigned long long)(wait_sec * cpu_hz);
-    unsigned long long start = __rdtsc();
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_start);
+    start = __rdtsc();
+    int array[8] = {0};
 
-    while ((__rdtsc() - start) < wait_cycles) {
-	sum++;
+    while (1) {
+        // 残り時間の更新
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_now);
+        elapsed =
+            (cpu_now.tv_sec - cpu_start.tv_sec) +
+            (cpu_now.tv_nsec - cpu_start.tv_nsec) / 1000000000.0;
+        loop++;
+
+        double remain = wait_sec - elapsed;
+        printf("remain(s)=%lf\n", remain);
+
+        if (remain <= 0.0) {
+            end = __rdtsc();
+            //printf("clock_gettimeの回数=%d\n", loop);
+            //printf("各段階の実行回数:\n");
+            //printf(">1s        : %d\n", array[0]);
+            //printf(">100ms     : %d\n", array[1]);
+            //printf(">10ms      : %d\n", array[2]);
+            //printf(">1ms       : %d\n", array[3]);
+            //printf(">100us     : %d\n", array[4]);
+            //printf(">10us      : %d\n", array[5]);
+            //printf(">1us       : %d\n", array[6]);
+            //printf("<=1us      : %d\n", array[7]);
+            break;
+        }
+
+        // 残りが十分あるときは重めのCPU処理
+        // 560000000回のインクリメント=大体1s
+
+        if (remain > 1.0) {
+            for (cnt = 0; cnt < 560000000; cnt++) {
+                sum++;
+            }
+            array[0]++;
+        } else if (remain > 0.1) {
+            for (cnt = 0; cnt < 56000000; cnt++) {
+                sum++;
+            }
+            array[1]++;
+        } else if (remain > 0.01) {
+            for (cnt = 0; cnt < 5600000; cnt++) {
+                sum++;
+            }
+            array[2]++;
+        } else if (remain > 0.001) {
+            for (cnt = 0; cnt < 560000; cnt++) {
+                sum++;
+            }
+            array[3]++;
+        } else if (remain > 0.0001) {
+            for (cnt = 0; cnt < 56000; cnt++) {
+                sum++;
+            }
+            array[4]++;
+        } else if (remain > 0.00001) {
+            for (cnt = 0; cnt < 5600; cnt++) {
+                sum++;
+            }
+            array[5]++;
+        } else if (remain > 0.000001) {
+            for (cnt = 0; cnt < 560; cnt++) {
+                sum++;
+            }
+            array[6]++;
+        } else {
+            // 残りが少ないときは軽めの処理
+            sum++;
+            array[7]++;
+        }
     }
-    unsigned long long end = __rdtsc();
 
     if (flag == 0) {
         actual_normal_processing_start[i] = start;
@@ -49,6 +124,13 @@ static unsigned long long busy_wait_random(double max_sec, unsigned long long cp
         actual_prior_processing_start[i] = start;
         actual_prior_processing_end[i] = end;
     }
+
+    //start = __rdtsc();
+    //for (cnt = 0; cnt < 560000000; cnt++) {
+    //    sum++;
+    //}
+    //end = __rdtsc();
+    //printf("ループ秒数: %.9fs \n", (end - start) / (double)cpu_hz);
 
     return wait_cycles;
 }
@@ -81,7 +163,7 @@ int main(int argc, char *argv[]) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
 
-    unsigned int seed = ts.tv_nsec ^ getpid() ^ syscall(SYS_gettid);
+    unsigned int seed = ts.tv_nsec ^ pid ^ tid;
     srand(seed);
 
     FILE *fp = fopen(argv[1], "w");
@@ -106,7 +188,7 @@ int main(int argc, char *argv[]) {
     sa.sa_flags = 0;
     sigaction(SIGINT, &sa, NULL);
 
-    printf("task: PID=%d\n", pid);
+    //printf("task: TID=%d\n", tid);
     memset(normal2prior, 0, sizeof(unsigned long long) * repeat);
     memset(prior2normal, 0, sizeof(unsigned long long) * repeat);
     memset(expected_normal_processing_hz, 0, sizeof(unsigned long long) * repeat);
@@ -122,7 +204,7 @@ int main(int argc, char *argv[]) {
     	     bpf_map_update_elem(tids_fd, &tid, &flag0, BPF_ANY);
     	}
 
-	expected_normal_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ, 0, i);
+	expected_normal_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ, 0, i, tid);
 
     	normal2prior[i] = __rdtsc(); // 通常区間->優先区間
 
@@ -130,7 +212,7 @@ int main(int argc, char *argv[]) {
     	     bpf_map_update_elem(tids_fd, &tid, &flag1, BPF_ANY);
     	}
 
-	expected_prior_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ, 1, i);
+	expected_prior_processing_hz[i] = busy_wait_random(3.0, CPU_FREQ_HZ, 1, i, tid);
 
     	prior2normal[i] = __rdtsc(); // 優先区間->通常区間
 	i++;
