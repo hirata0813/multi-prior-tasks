@@ -35,7 +35,7 @@ static unsigned long long busy_wait_random(double max_sec, unsigned long long cp
     // 0.0 ~ max_sec のランダム秒を生成
     double r = (double)rand() / RAND_MAX;
     double wait_sec = r * max_sec;
-    wait_sec = 1.0;
+    wait_sec = 3.0;
     unsigned long long start;
     unsigned long long end;
     double elapsed;
@@ -60,23 +60,24 @@ static unsigned long long busy_wait_random(double max_sec, unsigned long long cp
 
     while (1) {
         // 残り時間の更新
-        //clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_now);
-        //elapsed =
-        //    (cpu_now.tv_sec - cpu_start.tv_sec) +
-        //    (cpu_now.tv_nsec - cpu_start.tv_nsec) / 1000000000.0;
         //loop++;
 
         if (idx < MAX_SAMPLES) {
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_now);
+            elapsed =
+                (cpu_now.tv_sec - cpu_start.tv_sec) +
+                (cpu_now.tv_nsec - cpu_start.tv_nsec) / 1000000000.0;
             // ここで tsc を取り，1ループにかかった時間をrdtsc基準で見る
+            time_before[idx] = elapsed;
             tsc_before[idx] = __rdtsc();
         }
 
         // ここで clock_gettime を取り，1ループにかかった時間をclock_gettime基準で見る
 
-        double remain = wait_sec - ((__rdtsc() - start) / (double)cpu_hz);
+        double remain = wait_sec - elapsed;
         //printf("remain(s)=%lf\n", remain);
 
-        if ((__rdtsc() - start) > wait_cycles) {
+        if (remain <= 0.0) {
             end = __rdtsc();
             //printf("clock_gettimeの回数=%d\n", loop);
             //printf("各段階の実行回数:\n");
@@ -130,8 +131,14 @@ static unsigned long long busy_wait_random(double max_sec, unsigned long long cp
 
         if (idx < MAX_SAMPLES) {
             // ここで tsc を取り，1ループにかかった時間をrdtsc基準で見る
-            tsc_after[idx] = __rdtsc();
 
+            struct timespec ts;
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+            time_after[idx] =
+                (ts.tv_sec - cpu_start.tv_sec) +
+                (ts.tv_nsec - cpu_start.tv_nsec) / 1000000000.0;
+
+            tsc_after[idx] = __rdtsc();
             idx++;
         }
     }
@@ -153,7 +160,7 @@ static unsigned long long busy_wait_random(double max_sec, unsigned long long cp
 
     for (int j = 0; j < idx; j++) {
         //printf("iter=%d, ループ1週(s)=%lf\n", j, (tsc_after[j] - tsc_before[j]) / (double)cpu_hz);
-        printf("%.9lf\n",(tsc_after[j] - tsc_before[j]) / (double)cpu_hz);
+        printf("clock_gettime基準=%.9lf, rdtsc基準=%.9lf\n", (time_after[j] - time_before[j]), (tsc_after[j] - tsc_before[j]) / (double)cpu_hz);
     }
     printf("\n");
 
