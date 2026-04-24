@@ -12,6 +12,7 @@
 #include <time.h>
 
 static volatile sig_atomic_t stop = 0;			   
+#define MAX_SAMPLES 1000
 unsigned long long *actual_normal_processing_start;
 unsigned long long *actual_normal_processing_end;
 unsigned long long *actual_prior_processing_start;
@@ -34,30 +35,48 @@ static unsigned long long busy_wait_random(double max_sec, unsigned long long cp
     // 0.0 ~ max_sec のランダム秒を生成
     double r = (double)rand() / RAND_MAX;
     double wait_sec = r * max_sec;
-    wait_sec = 3.0;
+    wait_sec = 1.0;
     unsigned long long start;
     unsigned long long end;
     double elapsed;
     volatile long cnt;
     int loop = 0;
 
+    // 計測用配列
+    unsigned long long tsc_before[MAX_SAMPLES];
+    unsigned long long tsc_after[MAX_SAMPLES];
+    double time_before[MAX_SAMPLES];
+    double time_after[MAX_SAMPLES];
+    int idx = 0;
+    memset(tsc_before, 0, sizeof(unsigned long long) * MAX_SAMPLES);
+    memset(tsc_after, 0, sizeof(unsigned long long) * MAX_SAMPLES);
+    memset(time_before, 0, sizeof(double) * MAX_SAMPLES);
+    memset(time_after, 0, sizeof(double) * MAX_SAMPLES);
+
     unsigned long long wait_cycles = (unsigned long long)(wait_sec * cpu_hz);
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_start);
     start = __rdtsc();
-    int array[8] = {0};
+    //int array[8] = {0};
 
     while (1) {
         // 残り時間の更新
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_now);
-        elapsed =
-            (cpu_now.tv_sec - cpu_start.tv_sec) +
-            (cpu_now.tv_nsec - cpu_start.tv_nsec) / 1000000000.0;
-        loop++;
+        //clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_now);
+        //elapsed =
+        //    (cpu_now.tv_sec - cpu_start.tv_sec) +
+        //    (cpu_now.tv_nsec - cpu_start.tv_nsec) / 1000000000.0;
+        //loop++;
 
-        double remain = wait_sec - elapsed;
-        printf("remain(s)=%lf\n", remain);
+        if (idx < MAX_SAMPLES) {
+            // ここで tsc を取り，1ループにかかった時間をrdtsc基準で見る
+            tsc_before[idx] = __rdtsc();
+        }
 
-        if (remain <= 0.0) {
+        // ここで clock_gettime を取り，1ループにかかった時間をclock_gettime基準で見る
+
+        double remain = wait_sec - ((__rdtsc() - start) / (double)cpu_hz);
+        //printf("remain(s)=%lf\n", remain);
+
+        if ((__rdtsc() - start) > wait_cycles) {
             end = __rdtsc();
             //printf("clock_gettimeの回数=%d\n", loop);
             //printf("各段階の実行回数:\n");
@@ -79,41 +98,41 @@ static unsigned long long busy_wait_random(double max_sec, unsigned long long cp
             for (cnt = 0; cnt < 560000000; cnt++) {
                 sum++;
             }
-            array[0]++;
         } else if (remain > 0.1) {
             for (cnt = 0; cnt < 56000000; cnt++) {
                 sum++;
             }
-            array[1]++;
         } else if (remain > 0.01) {
             for (cnt = 0; cnt < 5600000; cnt++) {
                 sum++;
             }
-            array[2]++;
         } else if (remain > 0.001) {
             for (cnt = 0; cnt < 560000; cnt++) {
                 sum++;
             }
-            array[3]++;
         } else if (remain > 0.0001) {
             for (cnt = 0; cnt < 56000; cnt++) {
                 sum++;
             }
-            array[4]++;
         } else if (remain > 0.00001) {
             for (cnt = 0; cnt < 5600; cnt++) {
                 sum++;
             }
-            array[5]++;
         } else if (remain > 0.000001) {
             for (cnt = 0; cnt < 560; cnt++) {
                 sum++;
             }
-            array[6]++;
         } else {
             // 残りが少ないときは軽めの処理
             sum++;
-            array[7]++;
+        }
+        // ここで clock_gettime を取り，1ループにかかった時間をclock_gettime基準で見る
+
+        if (idx < MAX_SAMPLES) {
+            // ここで tsc を取り，1ループにかかった時間をrdtsc基準で見る
+            tsc_after[idx] = __rdtsc();
+
+            idx++;
         }
     }
 
@@ -131,6 +150,12 @@ static unsigned long long busy_wait_random(double max_sec, unsigned long long cp
     //}
     //end = __rdtsc();
     //printf("ループ秒数: %.9fs \n", (end - start) / (double)cpu_hz);
+
+    for (int j = 0; j < idx; j++) {
+        //printf("iter=%d, ループ1週(s)=%lf\n", j, (tsc_after[j] - tsc_before[j]) / (double)cpu_hz);
+        printf("%.9lf\n",(tsc_after[j] - tsc_before[j]) / (double)cpu_hz);
+    }
+    printf("\n");
 
     return wait_cycles;
 }
